@@ -76,6 +76,7 @@ function makeEngine(session, control = {}) {
 	const calls = [];
 	const ctx = new Context();
 	ctx.tokenMeter = { measure: () => ({ totalTokens: 0, nodes: [] }) };
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	const llm = {
 		resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }),
 		stream: async function* (options) {
@@ -115,7 +116,7 @@ test('the summary replays the region, not the whole conversation', async () => {
 		['SYSTEM', 'U1', 'A1'],
 		'★ the region is replayed; the retained tail is NOT dragged along',
 	);
-	assert.match(instruction(calls[0]), /compaction engine/, 'the instruction is the final message');
+	assert.match(instruction(calls[0]), /compaction engine|CONTEXT CHECKPOINT COMPACTION/i, 'the instruction is the final message');
 });
 
 test('the retained tail is never added to the request', async () => {
@@ -221,7 +222,7 @@ test('replayFullConversation: true replays the whole surfaced conversation', asy
 		['SYSTEM', 'U1', 'A1', 'U2-TAIL', 'A2-TAIL'],
 		'★ opted in: every surface node is replayed so a prefix-cache engine can resume',
 	);
-	assert.match(instruction(calls[0]), /compaction engine/, 'the instruction is still the final message');
+	assert.match(instruction(calls[0]), /compaction engine|CONTEXT CHECKPOINT COMPACTION/i, 'the instruction is still the final message');
 });
 
 test('replayFullConversation never mutates the caller\'s input', async () => {

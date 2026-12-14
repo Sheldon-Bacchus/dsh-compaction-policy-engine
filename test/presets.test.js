@@ -172,8 +172,9 @@ test('a composition re-sync cannot put a preset back on the stock engine: the sw
 	// What the include row does on re-sync: the stock options, again.
 	const entry = [...loader.entries()].find((row) => row.options.id === 'preset-standard');
 	entry.options.config = { id: 'standard', plugins: standardPreset() };
+	const root = ctx?.[Symbol.for('cordis.root')] ?? ctx?.root ?? ctx;
 	let next = 0;
-	const result = await ctx.root.waterfall('loader/patch-context', entry, () => {
+	const result = await root.waterfall('loader/patch-context', entry, () => {
 		next += 1;
 		return 'restarted';
 	});
@@ -184,9 +185,9 @@ test('a composition re-sync cannot put a preset back on the stock engine: the sw
 	assert.equal(ctx.get('compactionControlPresets').reapplied, 1);
 	// A row that is not a preset, or a preset already ours, passes through untouched.
 	const other = { options: { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { a: 1 } } };
-	await ctx.root.waterfall('loader/patch-context', other, () => {});
+	await root.waterfall('loader/patch-context', other, () => {});
 	assert.deepEqual(other.options.config, { a: 1 });
-	await ctx.root.waterfall('loader/patch-context', entry, () => {});
+	await root.waterfall('loader/patch-context', entry, () => {});
 	assert.equal(ctx.get('compactionControlPresets').reapplied, 1, 'already ours: nothing to re-apply');
 	assert.equal(typeof ctx.get('compactionControlPresets').reapply, 'function');
 });

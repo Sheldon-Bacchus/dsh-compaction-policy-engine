@@ -384,7 +384,10 @@ async function bootClient(options = {}) {
 		locale,
 		slots: slotService,
 		configForms,
-		remote: { session: { modelCatalog: options.modelCatalog ?? (async () => ({ ok: true, value: { groups: [] } })) } },
+		get: options.get,
+		remote: options.remote ?? {
+			session: { modelCatalog: options.modelCatalog ?? (async () => ({ ok: true, value: { groups: [] } })) },
+		},
 		sessions: {
 			binding: (sessionId) =>
 				sessionId === options.sessionId ? { session: { projections, eventSource } } : undefined,
@@ -1585,4 +1588,20 @@ test('the popover supports inline quick-edit and one-click jump to full config',
 	assert.ok(configBtn, 'full settings button renders in header');
 	configBtn.props.onClick();
 	assert.equal(jumped, true, 'openConfig callback invoked');
+});
+
+test('the settings card loads model catalog from remote.models.catalog (0.3.x) when remote.session.modelCatalog is absent', async () => {
+	const v03 = await bootCard({
+		get: (name) =>
+			name === 'remote.models' ? { catalog: async () => ({ ok: true, value: { groups: [] } }) } : undefined,
+		remote: { session: {} },
+	});
+	let tree = v03.renderComponent(v03.entry.component, v03.props);
+	assert.match(text(tree), /modelLoading/);
+	v03.runEffects();
+	await tick();
+	await tick();
+	tree = v03.renderAgain(v03.entry.component, v03.props);
+	assert.doesNotMatch(text(tree), /modelLoading/);
+	assert.doesNotMatch(text(tree), /modelFailed/);
 });

@@ -101,6 +101,7 @@ test('the companion rejects a malformed document at construction', () => {
  */
 async function engineWith(document) {
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	// An empty profile home: the file fallback must find nothing, or the machine
 	// running the tests (this one has a real `web` profile) decides the outcome.
 	const home = mkdtempSync(join(tmpdir(), 'cc-live-home-'));
@@ -120,6 +121,7 @@ test('an engine without a companion row stays usable and keeps its composition',
 	// `inject` that never resolves used to leave it pending and silent.
 	const home = mkdtempSync(join(tmpdir(), 'cc-live-home-'));
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	ctx.provide('profileContext', { name: 'test', home, patchPath: join(home, 'cordis.patch.yml') });
 	const engine = new CompactionControlEngine(ctx, {});
 	try {

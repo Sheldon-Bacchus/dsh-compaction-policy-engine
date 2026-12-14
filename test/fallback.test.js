@@ -51,7 +51,9 @@ const ref = (target) => `${target.provider}/${target.model}`;
 
 /** Instantiate the engine on a real Cordis context. */
 function makeEngine(config = {}) {
-	return new CompactionControlEngine(new Context(), config);
+	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
+	return new CompactionControlEngine(ctx, config);
 }
 
 /**

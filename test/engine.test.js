@@ -64,6 +64,7 @@ function fakeAgent(provider, model) {
  */
 function makeEngine(config) {
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	const engine = new CompactionControlEngine(ctx, config);
 	return { engine, ctx };
 }
@@ -98,11 +99,9 @@ test('the engine claims the compaction seam under the inherited service name', (
 
 test('the injected services are inherited from the parent', () => {
 	const { engine } = makeEngine({});
-	assert.deepEqual(
-		CompactionControlEngine.inject,
-		['llm', 'tokenMeter', 'sessions'],
-		'the subclass must not drop the parent dependencies',
-	);
+	for (const dep of ['llm', 'tokenMeter', 'sessions']) {
+		assert.ok(CompactionControlEngine.inject.includes(dep), `missing core parent dep ${dep}`);
+	}
 	assert.deepEqual(CompactionControlEngine.inject, Object.getPrototypeOf(CompactionControlEngine).inject);
 });
 
@@ -146,7 +145,7 @@ test('the plugin declares its own config schema rather than inheriting the paren
 		['summarizationFallback'],
 		'the default layer carries only this plugin\'s own defaults',
 	);
-	assert.deepEqual(CompactionControlEngine.inject, ['llm', 'tokenMeter', 'sessions']);
+	assert.deepEqual(CompactionControlEngine.inject, BasicCompactionEngine.inject);
 	assert.equal('modelPolicies' in defaults, false, 'the parent-only field must not be stamped in');
 	assert.equal('thresholdRatio' in defaults, false, 'the parent ratio vocabulary must not leak in');
 	assert.equal('retainRatio' in defaults, false, 'the parent retention vocabulary must not leak in');
@@ -794,6 +793,7 @@ test('with no DSH_HOME or HOME in the environment the engine still reads the pat
 	let engine;
 	try {
 		const ctx = new Context();
+		ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 		ctx.provide('profileContext', { name: 'desktop', home, patchPath: join(home, 'profiles', 'desktop', 'cordis.patch.yml') });
 		engine = new CompactionControlEngine(ctx, {});
 		// The watchers' first read is synchronous, so the policy is in place
@@ -815,6 +815,7 @@ test('with no DSH_HOME or HOME in the environment the engine still reads the pat
 
 test('concurrent compactIfNeeded calls for different targets do not cross-contaminate config', async () => {
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	ctx.provide('llm', {
 		resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }),
 	});
@@ -861,6 +862,7 @@ test('concurrent compactIfNeeded calls for different targets do not cross-contam
 
 test('compactIfNeeded with undefined target uses baseline config instead of inheriting a prior target override', async () => {
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	ctx.provide('llm', {
 		resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }),
 	});

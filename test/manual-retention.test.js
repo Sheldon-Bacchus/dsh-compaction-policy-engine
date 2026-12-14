@@ -95,6 +95,7 @@ function uniformMeter(count, perNode = 1_000) {
  */
 function makeEngine(config) {
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	ctx.reflect.provide('tokenMeter', uniformMeter(config.__nodeCount ?? 20));
 	ctx.reflect.provide('llm', {
 		resolveModelInfo: async () => ({ context: { contextWindow: WINDOW }, defaultMaxTokens: 8_192 }),

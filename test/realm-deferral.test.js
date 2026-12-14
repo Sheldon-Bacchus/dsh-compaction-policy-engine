@@ -16,6 +16,7 @@ function cell(initial) {
 /** An engine on an otherwise empty plane, with no profile files to read. */
 function mountEngine() {
 	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
 	const home = mkdtempSync(join(tmpdir(), 'cc-realm-'));
 	ctx.provide('profileContext', { name: 'test', home, patchPath: join(home, 'cordis.patch.yml') });
 	return { ctx, engine: new CompactionControlEngine(ctx, {}) };
@@ -76,7 +77,8 @@ test('the runtime report names the presets the takeover row rewrote', () => {
 	// runtime cell without a session step happening first.
 	const state = ctx.get(PRESETS_SERVICE);
 	state.takenOver = ['standard', 'minimal'];
-	ctx.root.emit('compaction-control/presets', state);
+	const root = ctx?.[Symbol.for('cordis.root')] ?? ctx?.root ?? ctx;
+	root.emit('compaction-control/presets', state);
 	assert.deepEqual(runtime.get().presets, ['standard', 'minimal'], '★ re-published on the takeover event');
 });
 

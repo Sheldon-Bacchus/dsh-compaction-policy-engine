@@ -46,7 +46,9 @@ import {
 
 /** Instantiate the engine on a real Cordis context (the seam's constructor needs one). */
 function makeEngine(config = {}) {
-	return new CompactionControlEngine(new Context(), config);
+	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
+	return new CompactionControlEngine(ctx, config);
 }
 
 /** The exact wrapper the agent loop's synchronous gate refusal produces. */
