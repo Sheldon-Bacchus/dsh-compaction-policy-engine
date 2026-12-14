@@ -1,6 +1,6 @@
 {
   "name": "@magic6/dsh-compaction-policy-engine",
-  "version": "0.5.23",
+  "version": "0.5.24",
   "description": "DeepSeek Harness 的分层上下文压缩策略——按模型配规则、字段级继承、比值/Token 双单位，外加一个设置面板，构建在官方压缩引擎之上。Layered, live-reloading context compaction policy for DSH.",
   "type": "module",
   "main": "lib/companion.js",

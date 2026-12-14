@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.24] - 2026-12-14
+
+### 兼容与修复
+
+- **全面兼容 DSH `0.3.x`（基于 `0.3.0-rc.2` 实测）**：
+  - 将 `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-compaction-basic"]` 放宽至 `>=0.2.1-0 <0.4.0-0`。
+  - **Cordis 4.2 根上下文适配**：`lib/index.js` 与 `lib/presets.js` 优先通过 `Symbol.for('cordis.root')`（兼容回退 `ctx.root`）读取根上下文，修复 Cordis 4.2 中 `ctx.root` 为 `undefined` 导致 `TypeError` 的问题。
+  - **模型目录遥测适配**：`lib/client.js` 优先调用 `0.3.x` 的 `remote.models.catalog()` 并回退兼容 `0.2.x` 的 `remote.session.modelCatalog()`，并挂接可选 `ctx.inject(['remote.models'])` 异步重试。
+  - **单测对齐新基类合约**：为测试上下文补全 `BasicCompactionEngine` 构造函数所需的 `sessionProjections.register().stateOf` 桩，对齐 `CompactionControlEngine.inject` 与 `COMPACTION_INSTRUCTION` 新文案断言，补充 `remote.models.catalog` 回归单测。
+- **验证**：在隔离 DSH `0.3.0-rc.2` 宿主中跑通全部 **255/255** 单元测试、**6/6** E2E 场景（含 V4 会话冷读门禁 0 损坏）、以及中英深浅双主题 4 组 Playwright UI 视觉与交互测试。
+
+### Compatibility & Fixes (English Summary)
+
+- **DSH `0.3.x` compatibility (`0.3.0-rc.2`)**:
+  - Widened `engines.dsh` and `@deepseek-ai/dsh-compaction-basic` peer ranges to `>=0.2.1-0 <0.4.0-0`.
+  - Updated `lib/index.js` and `lib/presets.js` to resolve the Cordis root context via `Symbol.for('cordis.root')` with fallback to `ctx.root` for Cordis 4.1/4.2 dual compatibility.
+  - Updated `lib/client.js` to prefer `remote.models.catalog()` (`0.3.x`) with fallback to `remote.session.modelCatalog()` (`0.2.x`) and optional `ctx.inject(['remote.models'])` retry.
+  - Aligned unit test contexts with `BasicCompactionEngine` `0.3.0-rc.2` (`sessionProjections.register().stateOf`, inherited `inject`, and updated summary instruction text) and added a `remote.models.catalog()` regression test.
+- **Verification**: All **255/255** unit tests, **6/6** isolated DSH `0.3.0-rc.2` E2E scenarios (with V4 cold-read gate, 0 corrupt), and 4× dark/light Playwright UI checks pass cleanly.
+
 ## [0.5.23] - 2026-12-11
 
 ### 修复与测试加固
