@@ -915,6 +915,25 @@ test('concurrent proposed overflow headers stay per-call through the real basic 
 	engine._patchFileWatcher?.(); engine._settingsFileWatcher?.();
 });
 
+test('overflow receiver replaces explicit stale header only for its own session', async (t) => {
+ const { engine, ctx } = makeEngine({ auto: false });
+ t.after(() => { engine._patchFileWatcher?.(); engine._settingsFileWatcher?.(); });
+ const a = fakeAgent('old', 'old');
+ const another = fakeAgent('other', 'other');
+ const old = a.session.requestHeader();
+ const proposed = { config: { provider: 'new', model: 'new' } };
+ const seen = [];
+ ctx.tokenMeter = { measure: (session, header) => { seen.push([session, header]); return { totalTokens: 10, nodes: [] }; } };
+ const parent = Object.getPrototypeOf(CompactionControlEngine.prototype);
+ t.mock.method(parent, 'compactIfNeeded', async function () {
+  this.ctx.tokenMeter.measure(a.session, old);
+  this.ctx.tokenMeter.measure(another.session, old);
+  return null;
+ });
+ await engine.compactIfNeeded(a, 'context-overflow', undefined, proposed);
+ assert.deepEqual(seen.slice(-2), [[a.session, proposed], [another.session, old]]);
+});
+
 test('proposed automatic target reaches actual parent summary stream, explicit policy still wins', async () => {
 	for (const configured of [false, true]) {
 		const { engine, ctx } = makeEngine(configured ? { default: { summarizationModel: 'explicit/summary' } } : {});

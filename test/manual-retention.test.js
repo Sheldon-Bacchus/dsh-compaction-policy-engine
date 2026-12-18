@@ -60,6 +60,17 @@ test('cold manual compaction resolves absolute and ratio retention before starti
  }
 });
 
+test('manual ratio retention reserves adapter default, not summary budget', async (t) => {
+ const { engine } = makeEngine({ default: { retain: 0.02, maxTokens: 1234 } });
+ t.after(() => { engine._settingsFileWatcher?.(); engine._patchFileWatcher?.(); });
+ const agent = manualAgent();
+ agent.session.requestHeader = () => ({ config: TARGET });
+ let seen;
+ engine.compactNowWithRetention = async (_agent, _signal, _id, retention) => { seen = retention; return null; };
+ await engine.compactNow(agent, new AbortController().signal);
+ assert.equal(seen, Math.floor((WINDOW - 8192) * 0.02));
+});
+
 test('cold manual compaction fails rather than silently discard retention without a window', async (t) => {
  const { engine } = makeEngine({ default: { retainTokens: 1234 } });
  t.after(() => { engine._settingsFileWatcher?.(); engine._patchFileWatcher?.(); });

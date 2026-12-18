@@ -37,6 +37,23 @@ function mount(t, config = {}, live) {
 	return { ctx, engine, events, agent, step, overflow };
 }
 
+test('baseline and routed parent configs observe hot ownership changes', (t) => {
+	let document = { auto: false };
+	const { engine } = mount(t, {}, () => document);
+	const baseline = engine.baselineParentConfig();
+	const routed = engine.buildParentConfig(target, 200_000).config;
+	assert.equal(baseline.auto, false);
+	assert.equal(routed.auto, false);
+	document = routes;
+	engine.reloadPolicy();
+	assert.equal(baseline.auto, true);
+	assert.equal(routed.auto, true);
+	document = { auto: false };
+	engine.reloadPolicy();
+	assert.equal(baseline.auto, false);
+	assert.equal(routed.auto, false);
+});
+
 test('one set of listeners follows live route overrides and isolates concurrent agents', async (t) => {
 	let document = { auto: false };
 	const { engine, events, agent, step } = mount(t, {}, () => document);
@@ -137,4 +154,83 @@ test('automatic pressure rechecks policy after parent model lookup', async (t) =
 	release({});
 	await pending;
 	assert.equal(proceeded, 0);
+});
+
+test('real switch pressure prices every measurement against the proposed header', async (t) => {
+	const { ctx, engine, agent } = mount(t, routes);
+	const a = agent(other);
+	const header = { config: target };
+	const seen = [];
+	let reduced = false;
+	a.session.surface.nodes = [1, 2];
+	a.session.eventAt = (seq) => ({ seq, type: 'user/message' });
+	ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 200000 } }) });
+	ctx.provide('tokenMeter', { measure(session, h) {
+		seen.push(h);
+		return { totalTokens: reduced ? 1 : 180000, nodes: [{ seq: 1, tokens: 90000 }, { seq: 2, tokens: 90000 }] };
+	} });
+	ctx.provide('toolResultPruner', { pruneSession() {} });
+	engine.compactRegion = async function () {
+		this.ctx.tokenMeter.measure(a.session); // transaction-internal unqualified measurement
+		this.ctx.tokenMeter.measure(a.session, { config: other }); // explicitly stale header
+		reduced = true;
+		return {};
+	};
+	await engine.compactPressure(a, header, signal, true);
+	assert.ok(seen.length >= 4);
+	assert.ok(seen.every((h) => h === header));
+});
+
+test('explicit pressure cancellation during parent lookup prevents pruning', async (t) => {
+	const { ctx, engine, agent } = mount(t, routes);
+	const controller = new AbortController();
+	let release, prunes = 0;
+	ctx.provide('tokenMeter', { measure: () => ({ totalTokens: 180000, nodes: [] }) });
+	ctx.provide('toolResultPruner', { pruneSession: () => prunes++ });
+	ctx.provide('llm', { resolveModelInfo: () => new Promise((resolve) => { release = resolve; }) });
+	const pending = engine.compactPressure(agent(other), { config: target }, controller.signal, true);
+	await new Promise((resolve) => setImmediate(resolve));
+	controller.abort();
+	release({ context: { contextWindow: 200000 } });
+	await assert.rejects(pending, { name: 'AbortError' });
+	assert.equal(prunes, 0);
+});
+
+test('strict switch rejects stale policy instead of allowing the switch', async (t) => {
+	let document = routes;
+	const { ctx, engine, agent, step, events } = mount(t, {}, () => document);
+	let release, prunes = 0;
+	ctx.provide('tokenMeter', { measure: () => ({ totalTokens: 180000, nodes: [] }) });
+	ctx.provide('toolResultPruner', { pruneSession: () => prunes++ });
+	ctx.provide('llm', { resolveModelInfo: () => new Promise((resolve) => { release = resolve; }) });
+	const a = agent(other);
+	const pending = events.includes('agent/request')
+		? ctx.waterfall('agent/request', { agent: a, signal }, () => target) : step(a, target);
+	await new Promise((resolve) => setImmediate(resolve));
+	document = { auto: false };
+	engine.reloadPolicy();
+	release({ context: { contextWindow: 200000 } });
+	await assert.rejects(pending, (error) => error.code === 'MODEL_SWITCH_COMPACTION_FAILED');
+	assert.equal(prunes, 0);
+});
+
+test('strict switch rejects policy changes while the compaction transaction is pending', async (t) => {
+	let document = routes;
+	const { ctx, engine, agent, step, events } = mount(t, {}, () => document);
+	const a = agent(other);
+	let release, reduced = false;
+	a.session.surface.nodes = [1, 2];
+	a.session.eventAt = (seq) => ({ seq, type: 'user/message' });
+	ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 200000 } }) });
+	ctx.provide('tokenMeter', { measure: () => ({ totalTokens: reduced ? 1 : 180000,
+		nodes: [{ seq: 1, tokens: 90000 }, { seq: 2, tokens: 90000 }] }) });
+	engine.compactRegion = () => new Promise((resolve) => { release = () => { reduced = true; resolve({}); }; });
+	const pending = events.includes('agent/request')
+		? ctx.waterfall('agent/request', { agent: a, signal }, () => target) : step(a, target);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(typeof release, 'function', 'the transaction has started');
+	document = { auto: false };
+	engine.reloadPolicy();
+	release();
+	await assert.rejects(pending, (error) => error.code === 'MODEL_SWITCH_COMPACTION_FAILED');
 });

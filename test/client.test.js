@@ -1153,6 +1153,24 @@ test('a per-provider layer can be added, filled in and saved', async () => {
 	]);
 });
 
+test('provider editor reuses existing user casing across value and base', async () => {
+ const policy = { value: { providers: { Gateway: { threshold: 0.5 } } },
+  user: { providers: { gateway: { threshold: 0.5 } } }, base: { providers: { GATEWAY: { threshold: 0.7 } } } };
+ const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({ policy });
+ let tree = renderComponent(entry.component, props);
+ addControl(tree, 'input').props.onChange({ target: { value: 'GATEWAY' } });
+ tree = renderAgain(entry.component, props);
+ addButton(tree).props.onClick();
+ tree = renderAgain(entry.component, props);
+ assert.equal(layerSelect(tree).props.value, 'gateway');
+ assert.equal(inputFor(tree, '0.7').props.value, '0.5');
+ inputFor(tree, '0.7').props.onChange({ target: { value: '0.4' } });
+ tree = renderAgain(entry.component, props);
+ saveButton(tree).props.onClick();
+ await tick();
+ assert.equal(mutations[0][0].path[1], 'gateway');
+});
+
 test('switching layers discards the staged edit instead of carrying it over', async () => {
 	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({
 		policy: {

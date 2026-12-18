@@ -68,6 +68,14 @@ test('a commented-out mention of the id is not an entry', () => {
 	assert.equal(readPatchEntryConfig(commentedHeader), undefined, 'a commented header must not yield a config');
 });
 
+test('provider keys merge case-insensitively across patch entries', () => {
+ const patch = [
+  '- id: compaction-control-host', '  config:', '    providers:', '      Gateway:', '        retain: 0.1',
+  '- id: compaction-control-settings', '  config:', '    providers:', '      gateway:', '        threshold: 0.5',
+ ].join('\n');
+ assert.deepEqual(readPatchEntryConfig(patch).providers, { Gateway: { retain: 0.1, threshold: 0.5 } });
+});
+
 test('the chain is read as strings, not as a list of empty mappings', () => {
 	// A `- provider/model` item is a scalar; treating every sequence item as a
 	// mapping produced `[{}, {}, {}]`, which resolved to a chain of `undefined`.
@@ -184,6 +192,33 @@ test('the host entry is used when the settings entry is absent', () => {
 	].join('\n');
 	const config = readPatchEntryConfig(text);
 	assert.equal(config.default.threshold, 0.32);
+});
+
+test('settings and host entries merge nested provider policies with settings precedence', () => {
+	const text = [
+		'- id: compaction-control-settings',
+		'  config:',
+		'    providers:',
+		'      gateway:',
+		'        threshold: 0.7',
+		'        summarizationFallback: []',
+		'- id: compaction-control-host',
+		'  config:',
+		'    auto: false',
+		'    providers:',
+		'      gateway:',
+		'        threshold: 0.3',
+		'        retain: 0.1',
+		'        summarizationFallback:',
+		'          - x/y',
+		'      other:',
+		'        threshold: 0.5',
+	].join('\n');
+	assert.deepEqual(readPatchEntryConfig(text), {
+		auto: false,
+		providers: { gateway: { threshold: 0.7, retain: 0.1, summarizationFallback: [] }, other: { threshold: 0.5 } },
+	});
+	assert.equal(readPatchEntryConfig(text, 'compaction-control-host').providers.gateway.threshold, 0.3);
 });
 
 test('neither candidate entry yields undefined', () => {
