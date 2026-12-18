@@ -257,6 +257,48 @@ test('explicit strict pressure rejects live edits at every async boundary', asyn
 	}
 });
 
+test('companion removal refreshes cached policy and ownership, and remount reloads', (t) => {
+	const { engine } = mount(t, { auto: false, default: { threshold: 0.7 } }, () => routes);
+	const live = engine.livePolicy.bind(engine);
+	let mounted = true;
+	engine.livePolicy = () => mounted ? live() : undefined;
+	assert.equal(engine.policyFor(target).auto, true);
+	assert.equal(engine.config.auto, true);
+	mounted = false;
+	assert.equal(engine.config.auto, false);
+	assert.equal(engine.policyFor(target).auto, false);
+	assert.equal(engine.policyFor(target).thresholdRatio, 0.7);
+	mounted = true;
+	assert.equal(engine.config.auto, true);
+	assert.equal(engine.policyFor(target).auto, true);
+});
+
+test('strict pressure rejects companion removal at every async boundary', async (t) => {
+	for (const stage of ['window', 'parent', 'transaction']) {
+		await t.test(stage, async (t) => {
+			const { ctx, engine, agent } = mount(t, { auto: false }, () => routes);
+			const live = engine.livePolicy.bind(engine);
+			let mounted = true, release, reached;
+			engine.livePolicy = () => mounted ? live() : undefined;
+			const waiting = new Promise((resolve) => { reached = resolve; });
+			const pause = () => new Promise((resolve) => { release = resolve; reached(); });
+			if (stage === 'window') engine.contextWindowOf = async () => { await pause(); return 200000; };
+			ctx.provide('llm', { resolveModelInfo: async () => { if (stage === 'parent') await pause(); return {}; } });
+			t.mock.method(BasicCompactionEngine.prototype, 'compactPressure', async function () {
+				if (stage === 'parent') await this.ctx.llm.resolveModelInfo();
+				if (stage === 'transaction') await pause();
+				return null;
+			});
+			const pending = engine.compactPressure(agent(other), { config: target }, signal, true);
+			await waiting;
+			mounted = false;
+			release();
+			await assert.rejects(pending, /policy changed during evaluation/);
+			assert.equal(engine.config.auto, false);
+		});
+	}
+});
+
 test('aborted explicit overflow does not heal or defer', async (t) => {
 	const { engine, agent } = mount(t, routes);
 	let healed = false;
