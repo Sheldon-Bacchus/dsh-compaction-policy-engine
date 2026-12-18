@@ -45,11 +45,9 @@ test('baseline and routed parent configs observe hot ownership changes', (t) => 
 	assert.equal(baseline.auto, false);
 	assert.equal(routed.auto, false);
 	document = routes;
-	engine.reloadPolicy();
 	assert.equal(baseline.auto, true);
 	assert.equal(routed.auto, true);
 	document = { auto: false };
-	engine.reloadPolicy();
 	assert.equal(baseline.auto, false);
 	assert.equal(routed.auto, false);
 });
@@ -233,4 +231,37 @@ test('strict switch rejects policy changes while the compaction transaction is p
 	engine.reloadPolicy();
 	release();
 	await assert.rejects(pending, (error) => error.code === 'MODEL_SWITCH_COMPACTION_FAILED');
+});
+
+test('explicit strict pressure rejects live edits at every async boundary', async (t) => {
+	for (const stage of ['window', 'parent', 'transaction']) {
+		await t.test(stage, async (t) => {
+			let document = routes;
+			const { ctx, engine, agent } = mount(t, {}, () => document);
+			let release, reached;
+			const waiting = new Promise((resolve) => { reached = resolve; });
+			const pause = () => new Promise((resolve) => { release = resolve; reached(); });
+			if (stage === 'window') engine.contextWindowOf = async () => { await pause(); return 200000; };
+			ctx.provide('llm', { resolveModelInfo: async () => { if (stage === 'parent') await pause(); return {}; } });
+			t.mock.method(BasicCompactionEngine.prototype, 'compactPressure', async function () {
+				if (stage === 'parent') await this.ctx.llm.resolveModelInfo();
+				if (stage === 'transaction') await pause();
+				return null;
+			});
+			const pending = engine.compactPressure(agent(other), { config: target }, signal, true);
+			await waiting;
+			document = { auto: false, default: { threshold: 0.4 } };
+			release();
+			await assert.rejects(pending, /policy changed during evaluation/);
+		});
+	}
+});
+
+test('aborted explicit overflow does not heal or defer', async (t) => {
+	const { engine, agent } = mount(t, routes);
+	let healed = false;
+	engine.healStockRealm = () => { healed = true; };
+	engine.deferredToRealm = () => true;
+	await assert.rejects(engine.compactIfNeeded(agent(target), 'context-overflow', AbortSignal.abort()), { name: 'AbortError' });
+	assert.equal(healed, false);
 });
