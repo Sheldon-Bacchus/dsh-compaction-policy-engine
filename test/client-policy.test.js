@@ -157,6 +157,8 @@ test('resolveView agrees with the host resolver, field by field', async () => {
 		},
 		{ default: { summarizationModel: 'gateway-b/model-f', maxTokens: 4096 } },
 		{ auto: false, default: { threshold: 0.33 } },
+		{ default: { auto: false }, providers: { LOCAL: { auto: true } },
+			models: [{ provider: 'Local', model: 'model-x', auto: false }] },
 		// The two fields the GUI grew for the fallback chain and the engine's own
 		// reserve. Both resolve through all three layers, and the chain is an
 		// ordered list — so the comparison has to be on order, not on membership.
@@ -187,7 +189,7 @@ test('resolveView agrees with the host resolver, field by field', async () => {
 				host.summarizationReasoningEffort,
 				`summarizationReasoningEffort: ${label}`,
 			);
-			assert.equal(view.auto, config.auto, `auto: ${label}`);
+			assert.equal(view.auto, host.auto, `auto: ${label}`);
 			// The chain is compared as an ordered `provider/model` list, because its
 			// order is its meaning: a view that agreed on membership but not on order
 			// would show the operator a fallback sequence the engine does not follow.

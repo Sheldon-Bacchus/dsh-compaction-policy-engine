@@ -49,6 +49,39 @@ const RESERVED = 65_536;
 /** Message budget = window − reservation, the base a retention ratio scales. */
 const MESSAGE_BUDGET = WINDOW - RESERVED;
 
+test('cold manual compaction resolves absolute and ratio retention before starting', async (t) => {
+ for (const [layer, expected] of [[{ retainTokens: 1234 }, 1234], [{ retain: 0.02 }, Math.floor(MESSAGE_BUDGET * 0.02)]]) {
+  const { engine } = makeEngine({ default: layer });
+  t.after(() => { engine._settingsFileWatcher?.(); engine._patchFileWatcher?.(); });
+  let seen;
+  engine.compactNowWithRetention = async (_agent, _signal, _id, retention) => { seen = retention; return null; };
+  await engine.compactNow(manualAgent(), new AbortController().signal);
+  assert.equal(seen, expected);
+ }
+});
+
+test('cold manual compaction fails rather than silently discard retention without a window', async (t) => {
+ const { engine } = makeEngine({ default: { retainTokens: 1234 } });
+ t.after(() => { engine._settingsFileWatcher?.(); engine._patchFileWatcher?.(); });
+ engine.contextWindowOf = async () => undefined;
+ await assert.rejects(() => engine.compactNow(manualAgent(), new AbortController().signal), /cannot resolve context window/);
+});
+
+test('cancellation while resolving a cold window prevents manual transaction', async (t) => {
+ const { engine } = makeEngine({ default: { retain: 0.02 } });
+ t.after(() => { engine._settingsFileWatcher?.(); engine._patchFileWatcher?.(); });
+ const controller = new AbortController();
+ let release;
+ engine.contextWindowOf = () => new Promise(resolve => { release = resolve; });
+ let started = false;
+ engine.compactNowWithRetention = async () => { started = true; };
+ const pending = engine.compactNow(manualAgent(), controller.signal);
+ controller.abort();
+ release(WINDOW);
+ await assert.rejects(pending, { name: 'AbortError' });
+ assert.equal(started, false);
+});
+
 /**
  * A stand-in agent exposing what target resolution and the manual path read.
  *

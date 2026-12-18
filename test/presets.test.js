@@ -64,10 +64,153 @@ test('a stock engine that is not isolated is left alone — that is a custom com
 
 test("a stock engine that carried a config is reported — those keys do not carry over", () => {
 	const plugins = standardPreset();
-	compactionGroup(plugins).config[0] = { id: 'compaction-basic', name: STOCK_ENGINE, config: { auto: false, retainRatio: 0.2 } };
+	compactionGroup(plugins).config[0] = { id: 'compaction-basic', name: STOCK_ENGINE, config: { auto: true, retainRatio: 0.2 } };
 	const result = takeOverPlugins(plugins);
 	assert.deepEqual(result.stockConfig, [{ group: 'compaction', id: 'compaction-basic', keys: ['auto', 'retainRatio'] }]);
 	assert.deepEqual(compactionGroup(result.plugins).config[0], { id: 'compaction-control', name: POLICY_ENGINE }, 'no stock keys leak into the engine row');
+});
+
+test('explicitly disabled, externally scheduled and ambiguous compaction groups remain intact', () => {
+	for (const change of [{ disabled: true }, { config: { auto: false } }, { disabled: { __jsExpr: 'flag' } }]) {
+		const plugins = standardPreset();
+		Object.assign(compactionGroup(plugins).config[0], change);
+		assert.equal(takeOverPlugins(plugins).plugins, plugins);
+	}
+	const mixed = standardPreset();
+	compactionGroup(mixed).config.push({ name: POLICY_ENGINE });
+	assert.equal(takeOverPlugins(mixed).plugins, mixed);
+});
+
+test('bili guard prevents both loader takeover and patch-context reapplication', async () => {
+	const ctx = new Context();
+	const loader = fakeLoader({ 'preset-standard': standardPreset() });
+	const [entry] = [...loader.entries()];
+	entry.options.inject = ['biliBasicCompactionPolicy'];
+	ctx.provide('loader', loader);
+	apply(ctx);
+	const root = ctx[Symbol.for('cordis.root')] ?? ctx.root ?? ctx;
+	for (const mounted of [false, true]) {
+		if (mounted) {
+			delete entry.options.inject;
+			ctx.provide('biliBasicCompactionPolicy', { owner: 'billion-context' });
+		}
+		const report = await ctx.get('compactionControlPresets').reapply();
+		assert.equal(report.presets[0].status, 'external-policy');
+		await root.waterfall('loader/patch-context', entry, () => {});
+		assert.equal(compactionGroup(entry.options.config.plugins).config[0].name, STOCK_ENGINE);
+		assert.equal(loader.updates.length, 0);
+	}
+});
+
+test('external scheduling ownership survives initial takeover and patch-context resync', async () => {
+	const plugins = standardPreset();
+	compactionGroup(plugins).config[0].config = { externalScheduler: true, retainRatio: 0.4 };
+	const loader = fakeLoader({ 'preset-standard': plugins });
+	const ctx = new Context();
+	ctx.provide('loader', loader);
+	apply(ctx);
+	await ctx.get('compactionControlPresets').reapply();
+	const [entry] = [...loader.entries()];
+	assert.deepEqual(compactionGroup(entry.options.config.plugins).config[0].config, { preset: 'standard', externalScheduler: true });
+	entry.options.config.plugins = standardPreset();
+	compactionGroup(entry.options.config.plugins).config[0].config = { externalScheduler: false };
+	const root = ctx[Symbol.for('cordis.root')] ?? ctx.root ?? ctx;
+	await root.waterfall('loader/patch-context', entry, () => {});
+	assert.deepEqual(compactionGroup(entry.options.config.plugins).config[0].config, { preset: 'standard', externalScheduler: false });
+});
+
+test('guard changes are checked again on takeover and every resync', async () => {
+	const loader = fakeLoader({ 'preset-standard': standardPreset() });
+	const [entry] = [...loader.entries()];
+	let mounted = true;
+	const services = { loader };
+	const listeners = {};
+	const cleanups = [];
+	const ctx = {
+		provide(key, value) { services[key] = value; },
+		get(key) { return key === 'biliBasicCompactionPolicy' ? (mounted ? {} : undefined) : services[key]; },
+		effect(fn) { cleanups.push(fn()); },
+		on(event, fn) { listeners[event] = fn; return () => delete listeners[event]; },
+		emit() {},
+	};
+	apply(ctx);
+	const state = services.compactionControlPresets;
+	assert.equal((await state.reapply()).presets[0].status, 'external-policy');
+	listeners['loader/patch-context'](entry, () => {});
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].name, STOCK_ENGINE);
+	mounted = false;
+	assert.equal((await state.reapply()).presets[0].status, 'taken-over');
+	entry.options.config.plugins = standardPreset();
+	entry.options.inject = { biliBasicCompactionPolicy: true };
+	listeners['loader/patch-context'](entry, () => {});
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].name, STOCK_ENGINE);
+	delete entry.options.inject;
+	listeners['loader/patch-context'](entry, () => {});
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].name, POLICY_ENGINE);
+	mounted = true;
+	entry.options.config.plugins = standardPreset();
+	listeners['loader/patch-context'](entry, () => {});
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].name, STOCK_ENGINE);
+	assert.equal(state.reapplied, 1);
+	cleanups.forEach((cleanup) => cleanup());
+});
+
+test('takeover configuration overrides host scheduling ownership on initial takeover and resync', async () => {
+	for (const override of [undefined, false]) {
+		const loader = fakeLoader({ 'preset-standard': standardPreset() });
+		const services = { loader, compaction: { externalScheduler: true } };
+		const listeners = {};
+		const cleanups = [];
+		const ctx = {
+			provide(key, value) { services[key] = value; }, get(key) { return services[key]; },
+			effect(fn) { cleanups.push(fn()); },
+			on(event, fn) { listeners[event] = fn; return () => delete listeners[event]; }, emit() {},
+		};
+		apply(ctx, override === undefined ? {} : { externalScheduler: override });
+		await services.compactionControlPresets.reapply();
+		const [entry] = [...loader.entries()];
+		const expected = override ?? true;
+		assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, expected);
+		services.compaction.externalScheduler = false;
+		entry.options.config.plugins = standardPreset();
+		compactionGroup(entry.options.config.plugins).config[0].config = { externalScheduler: true };
+		listeners['loader/patch-context'](entry, () => {});
+		assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, false, 'explicit takeover or current host ownership overrides stock');
+		cleanups.forEach((cleanup) => cleanup());
+	}
+});
+
+test('unmounted host engine row supplies scheduling ownership', async () => {
+	const loader = fakeLoader({ 'preset-standard': standardPreset() });
+	const entries = [...loader.entries()];
+	const include = { options: { id: 'include', name: 'cordis:include' } };
+	const parentOf = (entry) => ({ ctx: { fiber: { entry } } });
+	const host = { options: { id: 'custom-host', name: POLICY_ENGINE, config: { externalScheduler: true } }, parent: parentOf(include) };
+	const nestedPreset = { options: { name: PRESET_PLUGIN }, parent: parentOf(include) };
+	const nested = { options: { id: 'nested', name: POLICY_ENGINE, config: { externalScheduler: false } }, parent: parentOf(nestedPreset) };
+	const isolated = { options: { name: 'cordis:group', isolate: { compaction: true } }, parent: parentOf(include) };
+	const nestedIsolated = { options: { id: 'isolated', name: POLICY_ENGINE, config: { externalScheduler: false } }, parent: parentOf(isolated) };
+	let ambiguous = false;
+	const secondHost = { options: { id: 'other-host', name: POLICY_ENGINE, config: { externalScheduler: false } }, parent: parentOf(include) };
+	loader.entries = function* () { yield nested; yield nestedIsolated; yield host; if (ambiguous) yield secondHost; yield* entries; };
+	const services = { loader };
+	const listeners = {};
+	const cleanups = [];
+	const ctx = { provide(key, value) { services[key] = value; }, get(key) { return services[key]; },
+		effect(fn) { cleanups.push(fn()); }, on(event, fn) { listeners[event] = fn; return () => {}; }, emit() {} };
+	apply(ctx);
+	await services.compactionControlPresets.reapply();
+	const entry = entries[0];
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, true);
+	host.options.config.externalScheduler = false;
+	entry.options.config.plugins = standardPreset();
+	listeners['loader/patch-context'](entry, () => {});
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, false);
+	ambiguous = true;
+	entry.options.config.plugins = standardPreset();
+	listeners['loader/patch-context'](entry, () => {});
+	assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, true, 'ambiguous hosts fail closed against duplicate automatic scheduling');
+	cleanups.forEach((cleanup) => cleanup());
 });
 
 function fakeLoader(presets) {
@@ -207,4 +350,92 @@ test('reapply() re-runs the takeover on demand and stays idempotent', async () =
 	const report = await ctx.get('compactionControlPresets').reapply();
 	assert.deepEqual(report.takenOver, ['standard'], 'the registry preset id, not the loader row id');
 	assert.equal(loader.updates.length, 2, '★ taken over again');
+});
+
+test('disposal cancels a pending settle, reapply, publication and timer', async () => {
+	const loader = fakeLoader({ 'preset-standard': standardPreset() });
+	let release;
+	let started;
+	const waiting = new Promise((resolve) => { started = resolve; });
+	loader.await = () => { started(); return new Promise((resolve) => { release = resolve; }); };
+	const cleanups = [];
+	const events = [];
+	const services = { loader };
+	const ctx = {
+		provide(key, value) { services[key] = value; },
+		get(key) { return services[key]; },
+		effect(fn) { cleanups.push(fn()); },
+		on() { return () => {}; },
+		emit(...args) { events.push(args); },
+	};
+	apply(ctx);
+	await waiting;
+	const state = services.compactionControlPresets;
+	const pending = state.reapply();
+	cleanups.forEach((cleanup) => cleanup());
+	assert.equal(await pending, undefined);
+	release();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(await state.reapply(), undefined);
+	assert.equal(loader.updates.length, 0);
+	assert.equal(state.status, 'pending');
+	assert.deepEqual(events, []);
+});
+
+test('real Cordis fiber disposal cancels an outstanding loader settle', async () => {
+	const ctx = new Context();
+	const loader = fakeLoader({ 'preset-standard': standardPreset() });
+	let release;
+	let started;
+	const waiting = new Promise((resolve) => { started = resolve; });
+	loader.await = () => { started(); return new Promise((resolve) => { release = resolve; }); };
+	ctx.provide('loader', loader);
+	const fiber = ctx.plugin({ name: 'presets-test', apply });
+	await fiber.await();
+	await waiting;
+	const state = ctx.get('compactionControlPresets');
+	await fiber.dispose();
+	release();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(loader.updates.length, 0);
+	assert.equal(state.status, 'pending');
+	assert.equal(await state.reapply(), undefined);
+});
+
+test('disposal during an update prevents subsequent updates and publication', async () => {
+	const loader = fakeLoader({ 'preset-standard': standardPreset(), 'preset-minimal': standardPreset() });
+	const first = [...loader.entries()][0];
+	let release;
+	let started;
+	const waiting = new Promise((resolve) => { started = resolve; });
+	first.update = () => { started(); return new Promise((resolve) => { release = resolve; }); };
+	const controller = new AbortController();
+	const lines = [];
+	const pending = takeOverPresets(loader, { signal: controller.signal, log: (line) => lines.push(line) });
+	await waiting;
+	controller.abort();
+	release();
+	const report = await pending;
+	assert.equal(report.status, 'aborted');
+	assert.equal(loader.updates.length, 0);
+	assert.deepEqual(lines, []);
+});
+
+test('concurrent reapply calls share one takeover', async () => {
+	const loader = fakeLoader({ 'preset-standard': standardPreset() });
+	let release;
+	let calls = 0;
+	loader.await = () => { calls++; return new Promise((resolve) => { release = resolve; }); };
+	const services = { loader };
+	const cleanups = [];
+	const ctx = { provide(key, value) { services[key] = value; }, get(key) { return services[key]; }, effect(fn) { cleanups.push(fn()); }, on() { return () => {}; }, emit() {} };
+	apply(ctx);
+	const state = services.compactionControlPresets;
+	const first = state.reapply();
+	const second = state.reapply();
+	assert.equal(calls, 1);
+	release();
+	await Promise.all([first, second]);
+	assert.equal(loader.updates.length, 1);
+	cleanups.forEach((cleanup) => cleanup());
 });

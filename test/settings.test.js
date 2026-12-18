@@ -27,6 +27,44 @@ import { CompactionControlEngine, CompactionControlSettings } from '../lib/index
 
 const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
 
+test('live schema distinguishes missing arrays from explicit empty arrays', () => {
+ for (const schema of [CompactionControlEngine.Config, CompactionControlSettings.Config]) {
+  const missing = plainConfig(schema({ default: { threshold: 0.6 } }));
+  assert.equal(missing.models, undefined);
+  assert.equal(missing.default.summarizationFallback, undefined);
+  const explicit = plainConfig(schema({ models: [], default: { summarizationFallback: [] } }));
+  assert.deepEqual(explicit.models, []);
+  assert.deepEqual(explicit.default.summarizationFallback, []);
+ }
+});
+
+test('invalid provider merge keeps the last valid policy', async () => {
+ const document = { value: { default: { threshold: 0.5 } } };
+ const engine = await engineWith(document);
+ try {
+  document.value = { providers: { Gateway: {}, gateway: {} } };
+  assert.equal(engine.reloadPolicy(), false);
+  assert.equal(engine.controlConfig.default.threshold, 0.5);
+ } finally { dispose(engine); }
+});
+
+test('engine own volatile policy updates without companion and rejects invalid updates', () => {
+ const setting = cell({ threshold: 0.5 });
+ const ctx = new Context();
+ ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
+ const home = mkdtempSync(join(tmpdir(), 'cc-own-live-'));
+ ctx.provide('profileContext', { name: 'test', home, patchPath: join(home, 'cordis.patch.yml') });
+ const engine = new CompactionControlEngine(ctx, { default: setting });
+ try {
+  const target = { provider: 'p', model: 'm' };
+  assert.equal(engine.policyFor(target).thresholdRatio, 0.5);
+  setting[VOLATILE_WRITE]({ threshold: 0.6 });
+  assert.equal(engine.policyFor(target).thresholdRatio, 0.6);
+  setting[VOLATILE_WRITE]({ threshold: 2 });
+  assert.equal(engine.policyFor(target).thresholdRatio, 0.6);
+ } finally { dispose(engine); }
+});
+
 /** A volatile cell as cosmokit creates it: a getter the loader keeps updating. */
 function cell(initial) {
 	let current = initial;

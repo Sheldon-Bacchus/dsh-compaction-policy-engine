@@ -1172,6 +1172,28 @@ test('switching layers discards the staged edit instead of carrying it over', as
 	assert.deepEqual(mutations, []);
 });
 
+test('automatic switch edits the selected layer and can reset its override', async () => {
+	const policy = { value: { auto: true, default: { auto: false }, providers: { 'gateway-b': { auto: true } } },
+		user: { providers: { 'gateway-b': { auto: true } } } };
+	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({ policy });
+	let tree = renderComponent(entry.component, props);
+	const toggle = (view) => nodesWhere(view, (node) => node.type === 'input' && node.props['aria-label'] === 'enable')[0];
+	assert.equal(toggle(tree).props.checked, false);
+	layerSelect(tree).props.onChange({ target: { value: 'gateway-b' } });
+	tree = renderAgain(entry.component, props);
+	assert.equal(toggle(tree).props.checked, true);
+	toggle(tree).props.onChange({ target: { checked: false } });
+	tree = renderAgain(entry.component, props);
+	saveButton(tree).props.onClick();
+	await tick();
+	assert.deepEqual(mutations[0], [{ op: 'set', path: ['providers', 'gateway-b', 'auto'], value: false }]);
+	tree = renderAgain(entry.component, props);
+	const reset = nodesWhere(tree, (node) => node.type === 'button' && node.props.children === 'reset')[0];
+	reset.props.onClick();
+	await tick();
+	assert.deepEqual(mutations[1], [{ op: 'unset', path: ['providers', 'gateway-b', 'auto'] }]);
+});
+
 test('the route layer the composition declares is selectable and removable in one commit', async () => {
 	const document = {
 		value: {
@@ -1195,7 +1217,8 @@ test('the route layer the composition declares is selectable and removable in on
 
 	removeButton(tree).props.onClick();
 	await tick();
-	assert.equal(mutations[0].length, 10, 'removing a layer clears every field it can carry');
+	assert.equal(mutations[0].length, 11, 'removing a layer clears every field it can carry');
+	assert.ok(mutations[0].some((op) => op.path[2] === 'auto'));
 	assert.ok(
 		mutations[0].every((op) => op.op === 'unset' && op.path[0] === 'providers' && op.path[1] === 'gateway-b'),
 		'and only unsets this route\'s keys',
