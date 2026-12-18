@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -312,5 +312,38 @@ test('reloadPolicy preserves settings.yaml across subsequent reloads and lets ne
 		assert.equal(engine._fileOrigin, 'cordis.patch.yml');
 	} finally {
 		dispose(engine);
+	}
+});
+
+test('host patch scheduler wiring does not poison reload or later companion updates', () => {
+	const home = mkdtempSync(join(tmpdir(), 'cc-host-patch-'));
+	const patchPath = join(home, 'cordis.patch.yml');
+	writeFileSync(patchPath, [
+		'- id: compaction-control-host',
+		'  config:',
+		'    externalScheduler: true',
+		'    preset: host',
+		'    default:',
+		'      threshold: 0.42',
+		'      retain: 0.08',
+	].join('\n'));
+	const document = { value: { default: { threshold: 0.5, retain: 0.1 } } };
+	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
+	ctx.provide('profileContext', { name: 'test', home, patchPath });
+	ctx.provide(POLICY_SERVICE, { current: () => document.value });
+	const engine = new CompactionControlEngine(ctx, { externalScheduler: true });
+	try {
+		assert.equal(engine.externalScheduler, true);
+		assert.deepEqual(engine._patchEntry, { default: { threshold: 0.42, retain: 0.08 } });
+		assert.equal(engine.reloadPolicy(), true);
+		assert.equal(engine.controlConfig.default.threshold, 0.42);
+		document.value = { default: { threshold: 0.6, retain: 0.12 } };
+		assert.equal(engine.policyFor({ provider: 'p', model: 'm' }, 1000).thresholdRatio, 0.6);
+		assert.equal(engine._fileOrigin, 'companion');
+		assert.equal(engine.externalScheduler, true);
+	} finally {
+		dispose(engine);
+		rmSync(home, { recursive: true, force: true });
 	}
 });

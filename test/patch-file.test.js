@@ -218,6 +218,21 @@ test('the host entry is used when the settings entry is absent', () => {
 	assert.equal(config.default.threshold, 0.32);
 });
 
+test('cross-id overlays preserve host policy while settings wins conflicts', () => {
+	for (const ids of [false, true]) {
+		const host = '- id: compaction-control-host\n  config:\n    preset: host\n    externalScheduler: true\n    default:\n      threshold: 0.32\n      retain: 0.08\n';
+		const settings = '- id: compaction-control-settings\n  config:\n    preset: settings\n    externalScheduler: false\n    default:\n      threshold: 0.6\n';
+		const config = readPatchEntryConfig(ids ? settings + host : host + settings);
+		assert.deepEqual(config, { default: { threshold: 0.6, retain: 0.08 } });
+		assert.doesNotThrow(() => resolveConfig(config));
+	}
+});
+
+test('mount-only host fields are excluded before per-entry overlay', () => {
+	const text = '- id: compaction-control-host\n  config:\n    externalScheduler: true\n    preset: first\n    default:\n      threshold: 0.4\n- id: compaction-control-host\n  config:\n    externalScheduler: false\n    preset: second\n    default:\n      retain: 0.1\n';
+	assert.deepEqual(readPatchEntryConfig(text), { default: { threshold: 0.4, retain: 0.1 } });
+});
+
 test('neither candidate entry yields undefined', () => {
 	const text = '- id: compaction-control\n  config:\n    default:\n      threshold: 0.8\n';
 	assert.equal(readPatchEntryConfig(text), undefined);
