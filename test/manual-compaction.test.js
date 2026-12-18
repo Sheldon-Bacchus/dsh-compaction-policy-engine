@@ -209,7 +209,7 @@ test('a running turn is refused at once with an actionable message', async () =>
 		async () => {
 			await assert.rejects(
 				() => engine.compactNow({ status: 'running' }, new AbortController().signal, 'cmd-4'),
-				/running a turn/,
+				(error) => error.code === 'busy' && /running a turn/.test(error.message),
 			);
 		},
 	);
@@ -244,7 +244,7 @@ test('a gate that never releases is reported as a stuck agent, not as an active 
 			async () => {
 				await assert.rejects(
 					() => engine.compactNow({ status: 'idle', whenIdle: () => new Promise(() => {}) }, new AbortController().signal, 'cmd-6'),
-					(error) => /still finishing its previous activity/.test(error.message) && !/active compaction/.test(error.message),
+					(error) => error.code === 'busy' && /still finishing its previous activity/.test(error.message) && !/active compaction/.test(error.message),
 				);
 			},
 		);

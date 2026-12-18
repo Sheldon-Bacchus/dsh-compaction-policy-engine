@@ -26,6 +26,23 @@ import {
 
 const TARGET = { provider: 'gateway-b', model: 'model-d' };
 
+test('provider overlay folds names across documents but rejects duplicates within one', () => {
+ const merged = overlayDocument({ providers: { Gateway: { retain: 0.1 } } }, { providers: { gateway: { threshold: 0.6 } } });
+ const policy = resolvePolicy(resolveConfig(merged), { provider: 'GATEWAY', model: 'x' });
+ assert.equal(policy.retainRatio, 0.1);
+ assert.equal(policy.thresholdRatio, 0.6);
+ assert.throws(() => resolveConfig({ providers: { Gateway: {}, gateway: {} } }), /duplicate provider/);
+});
+
+test('auto resolves model, provider, default, then legacy root', () => {
+	const config = resolveConfig({ auto: true, default: { auto: false }, providers: { 'gateway-b': { auto: true } }, models: [{ provider: 'gateway-b', model: 'model-d', auto: false }] });
+	assert.equal(resolvePolicy(config, TARGET).auto, false);
+	assert.equal(resolvePolicy(config, { provider: 'gateway-b', model: 'other' }).auto, true);
+	assert.equal(resolvePolicy(config, { provider: 'other', model: 'other' }).auto, false);
+	assert.equal(resolvePolicy(resolveConfig({ auto: false }), TARGET).auto, false);
+	assert.throws(() => resolveConfig({ default: { auto: 'false' } }), /default\.auto must be a boolean/);
+});
+
 test('an empty config yields the documented defaults', () => {
 	const policy = resolvePolicy(resolveConfig(), TARGET);
 	assert.equal(policy.thresholdRatio, DEFAULT_THRESHOLD_RATIO);

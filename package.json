@@ -30,7 +30,8 @@
     "prepublishOnly": "npm test"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-compaction-basic": ">=0.2.1-0 <0.4.0-0",
+    "@deepseek-ai/dsh-compaction": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.2 <0.4.0-0",
     "@deepseek-ai/schemastery": "^3.18.2",
     "@deepseek-ai/cosmokit": "^1.8.3"
   },
@@ -43,7 +44,7 @@
   },
   "engines": {
     "node": ">=20.0.0",
-    "dsh": ">=0.2.1-0 <0.4.0-0"
+    "dsh": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.2 <0.4.0-0"
   },
   "dsh": {
     "manifestVersion": 1,

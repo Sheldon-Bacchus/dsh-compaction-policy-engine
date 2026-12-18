@@ -21,6 +21,7 @@ import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { Context } from '@deepseek-ai/cordis';
 
@@ -142,7 +143,7 @@ test('the plugin declares its own config schema rather than inheriting the paren
 	assert.equal(defaults.auto, undefined, 'the volatile root field keeps its key while unset');
 	assert.deepEqual(
 		Object.keys(defaults.default).sort(),
-		['summarizationFallback'],
+		[],
 		'the default layer carries only this plugin\'s own defaults',
 	);
 	assert.deepEqual(CompactionControlEngine.inject, BasicCompactionEngine.inject);
@@ -892,5 +893,37 @@ test('compactIfNeeded with undefined target uses baseline config instead of inhe
 		BaseProto.compactIfNeeded = original;
 		engine._patchFileWatcher?.();
 		engine._settingsFileWatcher?.();
+	}
+});
+
+test('concurrent proposed overflow headers stay per-call through the real basic selector', async () => {
+	const { engine, ctx } = makeEngine({ auto: false, default: { threshold: 0.9, retain: 0.1 } });
+	const seen = [];
+	ctx.tokenMeter = { measure: (session, header) => { seen.push([session.id, header?.config?.model]); return { totalTokens: 10, nodes: [] }; } };
+	let release;
+	let arrivals = 0;
+	const gate = new Promise((resolve) => { release = resolve; });
+	ctx.llm = { resolveModelInfo: async () => { if (++arrivals === 2) release(); await gate; return { context: { contextWindow: 200000 } }; } };
+	const a = fakeAgent('old', 'old'); a.session.id = 'a';
+	const b = fakeAgent('old', 'old'); b.session.id = 'b';
+	await Promise.all([
+		engine.compactIfNeeded(a, 'context-overflow', undefined, { config: { provider: 'new', model: 'a' } }),
+		engine.compactIfNeeded(b, 'context-overflow', undefined, { config: { provider: 'new', model: 'b' } }),
+	]);
+	assert.deepEqual(seen.sort(), [['a', 'a'], ['b', 'b']]);
+	assert.equal(a.session.requestHeader().config.model, 'old');
+	engine._patchFileWatcher?.(); engine._settingsFileWatcher?.();
+});
+
+test('proposed automatic target reaches actual parent summary stream, explicit policy still wins', async () => {
+	for (const configured of [false, true]) {
+		const { engine, ctx } = makeEngine(configured ? { default: { summarizationModel: 'explicit/summary' } } : {});
+		const calls = [];
+		ctx.llm = { resolveModelInfo: async () => ({}), stream: (options) => (calls.push(options), (async function* () {})()) };
+		const receiver = Object.create(engine, { _pressureTarget: { value: { provider: 'new', model: 'selected' } } });
+		await receiver.summarize({ messages: [] }, fakeAgent('old', 'old'), undefined).catch(() => {});
+		assert.equal(calls.length, 1);
+		assert.deepEqual([calls[0].provider, calls[0].model], configured ? ['explicit', 'summary'] : ['new', 'selected']);
+		engine._patchFileWatcher?.(); engine._settingsFileWatcher?.();
 	}
 });
