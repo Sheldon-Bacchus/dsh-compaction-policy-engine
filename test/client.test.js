@@ -612,6 +612,33 @@ test('the chain cannot be given the primary route or a repeat', async () => {
 	assert.equal(choices.includes('local/weak'), false, 'a route already in the chain is not offered again');
 });
 
+test('provider catalog choices deduplicate case-insensitively and match the selected layer', async () => {
+	const card = await bootCard({
+		policy: { value: { providers: { Gateway: { threshold: 0.5 } } }, user: {} },
+		modelCatalog: async () => ({ ok: true, value: { groups: [
+			{ id: 'GATEWAY', name: 'Configured', models: [] },
+			{ id: 'Alpha', name: 'First', models: [] },
+			{ id: 'ALPHA', name: 'Duplicate', models: [] },
+		] } }),
+	});
+	const props = { ...card.props, provider: { id: 'gateway' } };
+	card.renderComponent(card.entry.component, props);
+	card.runEffects();
+	await tick();
+	await tick();
+	const tree = card.renderAgain(card.entry.component, props);
+	assert.equal(layerSelect(tree).props.value, 'Gateway');
+	const add = nodesWhere(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'layerAdd')[0];
+	assert.deepEqual(nodesWhere(add, (node) => node.type === 'option').map((node) => node.props.value), ['', 'Alpha']);
+});
+
+test('an initially selected provider without a configured layer remains visible', async () => {
+	const card = await bootCard();
+	const tree = card.renderComponent(card.entry.component, { ...card.props, provider: { id: 'Ghost' } });
+	assert.equal(layerSelect(tree).props.value, 'Ghost');
+	assert.ok(nodesWhere(layerSelect(tree), (node) => node.type === 'option' && node.props.value === 'Ghost').length);
+});
+
 test('the summarization model select shows the staged route after a change', async () => {
 	const { entry, props, renderComponent, renderAgain } = await bootCard({
 		policy: {
@@ -1153,6 +1180,36 @@ test('a per-provider layer can be added, filled in and saved', async () => {
 	]);
 });
 
+test('provider layers match casing independently and edits reuse the user key', async () => {
+	const policy = {
+		value: { default: { threshold: 0.8 }, providers: { Gateway: { threshold: 0.5 } } },
+		user: { providers: { gateway: { threshold: 0.5 } } },
+		base: { providers: { GATEWAY: { threshold: 0.6 } } },
+	};
+	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({ policy });
+	let tree = renderComponent(entry.component, props);
+	addControl(tree, 'input').props.onChange({ target: { value: 'gAtEwAy' } });
+	tree = renderAgain(entry.component, props);
+	addButton(tree).props.onClick();
+	tree = renderAgain(entry.component, props);
+	assert.equal(layerSelect(tree).props.value, 'Gateway');
+	assert.equal(nodesWhere(tree, (node) => node.type === 'option' && typeof node.props.value === 'string' && node.props.value.toLowerCase() === 'gateway').length, 1);
+	assert.equal(inputFor(tree, '0.6').props.value, '0.5');
+	assert.equal(nodesWhere(tree, (node) => node.type === 'option' && node.props.value === 'Gateway')[0].props.children, 'Gateway · pUser');
+	inputFor(tree, '0.6').props.onChange({ target: { value: '0.4' } });
+	tree = renderAgain(entry.component, props);
+	saveButton(tree).props.onClick();
+	await tick();
+	assert.deepEqual(mutations[0], [
+		{ op: 'set', path: ['providers', 'gateway', 'threshold'], value: 0.4 },
+		{ op: 'unset', path: ['providers', 'gateway', 'thresholdTokens'] },
+	]);
+	tree = renderAgain(entry.component, props);
+	removeButton(tree).props.onClick();
+	await tick();
+	assert.ok(mutations[1].every((op) => op.op === 'unset' && op.path[1] === 'gateway'));
+});
+
 test('switching layers discards the staged edit instead of carrying it over', async () => {
 	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({
 		policy: {
@@ -1170,6 +1227,28 @@ test('switching layers discards the staged edit instead of carrying it over', as
 	assert.equal(inputFor(tree, '0.8').props.value, '0.5', 'the route layer shows its own value');
 	assert.equal(saveButton(tree), undefined, 'and nothing is dirty, so 0.33 cannot be written into it');
 	assert.deepEqual(mutations, []);
+});
+
+test('automatic switch edits the selected layer and can reset its override', async () => {
+	const policy = { value: { auto: true, default: { auto: false }, providers: { 'gateway-b': { auto: true } } },
+		user: { providers: { 'gateway-b': { auto: true } } } };
+	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({ policy });
+	let tree = renderComponent(entry.component, props);
+	const toggle = (view) => nodesWhere(view, (node) => node.type === 'input' && node.props['aria-label'] === 'enable')[0];
+	assert.equal(toggle(tree).props.checked, false);
+	layerSelect(tree).props.onChange({ target: { value: 'gateway-b' } });
+	tree = renderAgain(entry.component, props);
+	assert.equal(toggle(tree).props.checked, true);
+	toggle(tree).props.onChange({ target: { checked: false } });
+	tree = renderAgain(entry.component, props);
+	saveButton(tree).props.onClick();
+	await tick();
+	assert.deepEqual(mutations[0], [{ op: 'set', path: ['providers', 'gateway-b', 'auto'], value: false }]);
+	tree = renderAgain(entry.component, props);
+	const reset = nodesWhere(tree, (node) => node.type === 'button' && node.props.children === 'reset')[0];
+	reset.props.onClick();
+	await tick();
+	assert.deepEqual(mutations[1], [{ op: 'unset', path: ['providers', 'gateway-b', 'auto'] }]);
 });
 
 test('the route layer the composition declares is selectable and removable in one commit', async () => {
@@ -1195,7 +1274,8 @@ test('the route layer the composition declares is selectable and removable in on
 
 	removeButton(tree).props.onClick();
 	await tick();
-	assert.equal(mutations[0].length, 10, 'removing a layer clears every field it can carry');
+	assert.equal(mutations[0].length, 11, 'removing a layer clears every field it can carry');
+	assert.ok(mutations[0].some((op) => op.path[2] === 'auto'));
 	assert.ok(
 		mutations[0].every((op) => op.op === 'unset' && op.path[0] === 'providers' && op.path[1] === 'gateway-b'),
 		'and only unsets this route\'s keys',

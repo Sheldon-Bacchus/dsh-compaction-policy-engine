@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
 import { patchFilePaths, readPatchEntryConfig } from '../lib/settings-file.js';
+import { resolveConfig } from '../lib/policy.js';
 
 /** A patch document shaped like the real one: prose, two entries, a chain. */
 const PATCH = [
@@ -94,6 +95,37 @@ test('a later entry merges into the earlier default rather than replacing it', (
 	const config = readPatchEntryConfig(PATCH);
 	assert.equal(typeof config.default, 'object');
 	assert.equal(config.default.retain, 0.08);
+});
+
+test('provider names merge case-insensitively across patch entries', () => {
+	const text = [
+		'- id: compaction-control-host',
+		'  config:',
+		'    providers:',
+		'      Gateway:',
+		'        threshold: 0.3',
+		'        retain: 0.1',
+		'      Other:',
+		'        threshold: 0.5',
+		'- id: compaction-control-host',
+		'  config:',
+		'    providers:',
+		'      gateway:',
+		'        threshold: 0.4',
+		'      third:',
+		'        retain: 0.2',
+	].join('\n');
+	const config = readPatchEntryConfig(text);
+	assert.deepEqual(config.providers, { Gateway: { threshold: 0.4, retain: 0.1 }, Other: { threshold: 0.5 }, third: { retain: 0.2 } });
+	assert.doesNotThrow(() => resolveConfig(config));
+});
+
+test('duplicate provider spellings in any single patch entry are rejected', () => {
+	const valid = '- id: compaction-control-host\n  config:\n    providers:\n      gateway:\n        threshold: 0.4\n';
+	const duplicate = '- id: compaction-control-host\n  config:\n    providers:\n      Gateway:\n        retain: 0.1\n      gateway:\n        threshold: 0.3\n';
+	for (const text of [duplicate, duplicate + valid, valid + duplicate]) {
+		assert.throws(() => readPatchEntryConfig(text), /duplicate provider policy for gateway/);
+	}
 });
 
 test('an unrelated entry does not contribute config', () => {
@@ -184,6 +216,21 @@ test('the host entry is used when the settings entry is absent', () => {
 	].join('\n');
 	const config = readPatchEntryConfig(text);
 	assert.equal(config.default.threshold, 0.32);
+});
+
+test('cross-id overlays preserve host policy while settings wins conflicts', () => {
+	for (const ids of [false, true]) {
+		const host = '- id: compaction-control-host\n  config:\n    preset: host\n    externalScheduler: true\n    default:\n      threshold: 0.32\n      retain: 0.08\n';
+		const settings = '- id: compaction-control-settings\n  config:\n    preset: settings\n    externalScheduler: false\n    default:\n      threshold: 0.6\n';
+		const config = readPatchEntryConfig(ids ? settings + host : host + settings);
+		assert.deepEqual(config, { default: { threshold: 0.6, retain: 0.08 } });
+		assert.doesNotThrow(() => resolveConfig(config));
+	}
+});
+
+test('mount-only host fields are excluded before per-entry overlay', () => {
+	const text = '- id: compaction-control-host\n  config:\n    externalScheduler: true\n    preset: first\n    default:\n      threshold: 0.4\n- id: compaction-control-host\n  config:\n    externalScheduler: false\n    preset: second\n    default:\n      retain: 0.1\n';
+	assert.deepEqual(readPatchEntryConfig(text), { default: { threshold: 0.4, retain: 0.1 } });
 });
 
 test('neither candidate entry yields undefined', () => {

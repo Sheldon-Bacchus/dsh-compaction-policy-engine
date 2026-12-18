@@ -18,9 +18,10 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { Context } from '@deepseek-ai/cordis';
 
@@ -40,6 +41,7 @@ writeFileSync(join(process.env.DSH_HOME, 'profiles', 'web', 'cordis.patch.yml'),
 import { resolveConfig, resolvePolicy, toBasicConfig } from '../lib/policy.js';
 
 const TARGET = { provider: 'gateway-b', model: 'model-d' };
+const sentinelEnginePath = process.env.SENTINEL_ENGINE_PATH ?? 'C:/dsh-plugins/plugins/dsh-compact-sentinel/lib/engine.js';
 
 /**
  * Build a stand-in agent exposing only what target resolution reads: the latest
@@ -142,7 +144,7 @@ test('the plugin declares its own config schema rather than inheriting the paren
 	assert.equal(defaults.auto, undefined, 'the volatile root field keeps its key while unset');
 	assert.deepEqual(
 		Object.keys(defaults.default).sort(),
-		['summarizationFallback'],
+		[],
 		'the default layer carries only this plugin\'s own defaults',
 	);
 	assert.deepEqual(CompactionControlEngine.inject, BasicCompactionEngine.inject);
@@ -893,4 +895,83 @@ test('compactIfNeeded with undefined target uses baseline config instead of inhe
 		engine._patchFileWatcher?.();
 		engine._settingsFileWatcher?.();
 	}
+});
+
+test('sentinel switch pressure and force fallback pass the proposed header through real policy and basic', { skip: !existsSync(sentinelEnginePath) }, async () => {
+	const { createEngine } = await import(pathToFileURL(sentinelEnginePath).href);
+	const { engine, ctx } = makeEngine({ auto: false, default: { threshold: 0.99, retain: 0.1 } });
+	const measurements = [];
+	ctx.tokenMeter = { measure: (session, header) => {
+		measurements.push({ id: session.id, model: header?.config?.model });
+		return { totalTokens: 190000, nodes: [] };
+	} };
+	ctx.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 200000 }, defaultMaxTokens: 0 }) };
+	const sentinel = createEngine({ compaction: engine, tokenMeter: ctx.tokenMeter, llm: ctx.llm, logger: {} }, { defaultContextWindow: 200000 });
+	const agent = fakeAgent('old-provider', 'old-model');
+	agent.session.seq = 0;
+	agent.session.surface = { nodes: [] };
+	agent.session.requestContext = () => ({ contextWindow: 200000 });
+	const result = await sentinel.handlePreStep({ agent, signal: new AbortController().signal, modelSelection: { provider: 'new-provider', model: 'new-model' } });
+	assert.equal(result.status, 'noop');
+	assert.deepEqual(measurements.filter((m) => m.model).map((m) => m.model), ['new-model', 'new-model']);
+	assert.equal(agent.session.requestHeader().config.model, 'old-model');
+	engine._patchFileWatcher?.();
+	engine._settingsFileWatcher?.();
+});
+
+test('concurrent proposed overflow headers stay per-call through the real basic selector', async () => {
+	const { engine, ctx } = makeEngine({ auto: false, default: { threshold: 0.9, retain: 0.1 } });
+	const seen = [];
+	ctx.tokenMeter = { measure: (session, header) => { seen.push([session.id, header?.config?.model]); return { totalTokens: 10, nodes: [] }; } };
+	let release;
+	let arrivals = 0;
+	const gate = new Promise((resolve) => { release = resolve; });
+	ctx.llm = { resolveModelInfo: async () => { if (++arrivals === 2) release(); await gate; return { context: { contextWindow: 200000 } }; } };
+	const a = fakeAgent('old', 'old'); a.session.id = 'a';
+	const b = fakeAgent('old', 'old'); b.session.id = 'b';
+	await Promise.all([
+		engine.compactIfNeeded(a, 'context-overflow', undefined, { config: { provider: 'new', model: 'a' } }),
+		engine.compactIfNeeded(b, 'context-overflow', undefined, { config: { provider: 'new', model: 'b' } }),
+	]);
+	assert.deepEqual(seen.sort(), [['a', 'a'], ['b', 'b']]);
+	assert.equal(a.session.requestHeader().config.model, 'old');
+	engine._patchFileWatcher?.(); engine._settingsFileWatcher?.();
+});
+
+test('proposed automatic target reaches actual parent summary stream, explicit policy still wins', async () => {
+	for (const configured of [false, true]) {
+		const { engine, ctx } = makeEngine(configured ? { default: { summarizationModel: 'explicit/summary' } } : {});
+		const calls = [];
+		ctx.llm = { resolveModelInfo: async () => ({}), stream: (options) => (calls.push(options), (async function* () {})()) };
+		const receiver = Object.create(engine, { _pressureTarget: { value: { provider: 'new', model: 'selected' } } });
+		await receiver.summarize({ messages: [] }, fakeAgent('old', 'old'), undefined).catch(() => {});
+		assert.equal(calls.length, 1);
+		assert.deepEqual([calls[0].provider, calls[0].model], configured ? ['explicit', 'summary'] : ['new', 'selected']);
+		engine._patchFileWatcher?.(); engine._settingsFileWatcher?.();
+	}
+});
+
+test('legacy basic skips switched force fallback but retains unswitched overflow behavior', { skip: !existsSync(sentinelEnginePath) }, async () => {
+	const { createEngine } = await import(pathToFileURL(sentinelEnginePath).href);
+	const { BasicCompactionEngine } = await import('@deepseek-ai/dsh-compaction-basic');
+	const ctx = new Context();
+	ctx.sessionProjections = { register: () => Promise.resolve({ stateOf: () => undefined }) };
+	const seen = [];
+	ctx.tokenMeter = { measure: (_session, header) => { seen.push(header?.config?.model); return { totalTokens: 190000, nodes: [] }; } };
+	ctx.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 200000 }, defaultMaxTokens: 0 }) };
+	const basic = new BasicCompactionEngine(ctx, { auto: false, thresholdRatio: 0.99, retainRatio: 0.1 });
+	const warnings = [];
+	const sentinel = createEngine({ compaction: basic, tokenMeter: ctx.tokenMeter, llm: ctx.llm, logger: { warn: (message) => warnings.push(message) } }, { defaultContextWindow: 200000 });
+	const agent = fakeAgent('old-provider', 'old-model');
+	agent.session.seq = 0; agent.session.surface = { nodes: [] };
+	agent.session.requestContext = () => ({ contextWindow: 200000 });
+	const result = await sentinel.handlePreStep({ agent, modelSelection: { provider: 'new-provider', model: 'new-model' } });
+	assert.equal(result.status, 'noop');
+	assert.deepEqual(seen.filter(Boolean), ['new-model']);
+	assert.equal(seen.filter((model) => model === undefined).length, 2, 'only sentinel snapshots; no legacy overflow measure');
+	assert.match(warnings.join(' '), /force fallback skipped/);
+	seen.length = 0;
+	const unswitched = await sentinel.handlePreStep({ agent });
+	assert.equal(unswitched.status, 'noop');
+	assert.equal(seen.filter((model) => model === undefined).length, 3, 'unswitched overflow retains legacy measurement');
 });

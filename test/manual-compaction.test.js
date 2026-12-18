@@ -198,6 +198,22 @@ test('a caller that already gave up never opens a transaction', async () => {
 	assert.equal(calls, 0, 'an aborted caller must not start a 30s durable transaction');
 });
 
+test('cancellation while waiting for a busy gate prevents the retry', async () => {
+	const engine = makeEngine();
+	const controller = new AbortController();
+	let calls = 0;
+	let waiting;
+	const startedWaiting = new Promise((resolve) => { waiting = resolve; });
+	const agent = { status: 'idle', whenIdle: () => { waiting(); return new Promise(() => {}); } };
+	await withParentCompactNow(async () => { calls++; throw gateFailure(); }, async () => {
+		const pending = engine.compactNow(agent, controller.signal, 'cancel-wait');
+		await startedWaiting;
+		controller.abort();
+		await assert.rejects(pending, { name: 'AbortError' });
+	});
+	assert.equal(calls, 1);
+});
+
 test('a running turn is refused at once with an actionable message', async () => {
 	const engine = makeEngine();
 	let calls = 0;
@@ -209,7 +225,7 @@ test('a running turn is refused at once with an actionable message', async () =>
 		async () => {
 			await assert.rejects(
 				() => engine.compactNow({ status: 'running' }, new AbortController().signal, 'cmd-4'),
-				/running a turn/,
+				(error) => error.code === 'busy' && /running a turn/.test(error.message),
 			);
 		},
 	);
@@ -244,7 +260,7 @@ test('a gate that never releases is reported as a stuck agent, not as an active 
 			async () => {
 				await assert.rejects(
 					() => engine.compactNow({ status: 'idle', whenIdle: () => new Promise(() => {}) }, new AbortController().signal, 'cmd-6'),
-					(error) => /still finishing its previous activity/.test(error.message) && !/active compaction/.test(error.message),
+					(error) => error.code === 'busy' && /still finishing its previous activity/.test(error.message) && !/active compaction/.test(error.message),
 				);
 			},
 		);
