@@ -612,6 +612,33 @@ test('the chain cannot be given the primary route or a repeat', async () => {
 	assert.equal(choices.includes('local/weak'), false, 'a route already in the chain is not offered again');
 });
 
+test('provider catalog choices deduplicate case-insensitively and match the selected layer', async () => {
+	const card = await bootCard({
+		policy: { value: { providers: { Gateway: { threshold: 0.5 } } }, user: {} },
+		modelCatalog: async () => ({ ok: true, value: { groups: [
+			{ id: 'GATEWAY', name: 'Configured', models: [] },
+			{ id: 'Alpha', name: 'First', models: [] },
+			{ id: 'ALPHA', name: 'Duplicate', models: [] },
+		] } }),
+	});
+	const props = { ...card.props, provider: { id: 'gateway' } };
+	card.renderComponent(card.entry.component, props);
+	card.runEffects();
+	await tick();
+	await tick();
+	const tree = card.renderAgain(card.entry.component, props);
+	assert.equal(layerSelect(tree).props.value, 'Gateway');
+	const add = nodesWhere(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'layerAdd')[0];
+	assert.deepEqual(nodesWhere(add, (node) => node.type === 'option').map((node) => node.props.value), ['', 'Alpha']);
+});
+
+test('an initially selected provider without a configured layer remains visible', async () => {
+	const card = await bootCard();
+	const tree = card.renderComponent(card.entry.component, { ...card.props, provider: { id: 'Ghost' } });
+	assert.equal(layerSelect(tree).props.value, 'Ghost');
+	assert.ok(nodesWhere(layerSelect(tree), (node) => node.type === 'option' && node.props.value === 'Ghost').length);
+});
+
 test('the summarization model select shows the staged route after a change', async () => {
 	const { entry, props, renderComponent, renderAgain } = await bootCard({
 		policy: {

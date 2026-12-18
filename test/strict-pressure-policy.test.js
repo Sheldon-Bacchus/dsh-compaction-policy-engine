@@ -33,6 +33,30 @@ test('explicit strict pressure rejects a live policy change during window lookup
   assert.equal(calls, 0);
 });
 
+test('companion removal refreshes ownership and rejects an in-flight strict switch', async t => {
+  const { engine, agent, header } = fixture(t);
+  assert.equal(engine.config.auto, false);
+  assert.equal(engine.policyFor(header.config).retainRatio, 0.1);
+  let release; let calls = 0;
+  engine.contextWindowOf = () => new Promise(r => { release = r; });
+  t.mock.method(BasicCompactionEngine.prototype, 'compactPressure', async () => { calls++; });
+  const pending = engine.compactPressure(agent, header, new AbortController().signal, true);
+  t.mock.method(engine, 'livePolicy', () => undefined);
+  release(200000);
+  await assert.rejects(pending, /policy changed during model switch/);
+  assert.equal(calls, 0);
+  assert.equal(engine.config.auto, true);
+  assert.notEqual(engine.policyFor(header.config).retainRatio, 0.1);
+});
+
+test('reading config.auto refreshes a removed companion without a routed lookup', t => {
+  const { engine, header } = fixture(t);
+  assert.equal(engine.config.auto, false);
+  t.mock.method(engine, 'livePolicy', () => undefined);
+  assert.equal(engine.config.auto, true);
+  assert.notEqual(engine.policyFor(header.config).retainRatio, 0.1);
+});
+
 test('explicit strict pressure checks parent model resolution before returning info', async t => {
   const { ctx, engine, agent, header, change } = fixture(t);
   engine.contextWindowOf = async () => 200000;
