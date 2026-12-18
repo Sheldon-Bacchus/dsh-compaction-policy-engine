@@ -175,7 +175,32 @@ test('takeover configuration overrides host scheduling ownership on initial take
 		entry.options.config.plugins = standardPreset();
 		compactionGroup(entry.options.config.plugins).config[0].config = { externalScheduler: true };
 		listeners['loader/patch-context'](entry, () => {});
-		assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, false, 'explicit takeover or current host ownership overrides stock');
+		assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, override === false ? false : true, 'explicit takeover wins; an unproven live false does not override stock');
+		cleanups.forEach((cleanup) => cleanup());
+	}
+});
+
+test('host default false preserves stock true, while explicit host false wins, on takeover and resync', async () => {
+	for (const explicitHost of [false, true]) {
+		const plugins = standardPreset();
+		compactionGroup(plugins).config[0].config = { externalScheduler: true };
+		const loader = fakeLoader({ 'preset-standard': plugins });
+		const entries = [...loader.entries()];
+		const host = { options: { id: 'host', name: POLICY_ENGINE, config: explicitHost ? { externalScheduler: false } : {} } };
+		loader.entries = function* () { yield host; yield* entries; };
+		const services = { loader, compaction: { externalScheduler: false } };
+		const listeners = {};
+		const cleanups = [];
+		const ctx = { provide(key, value) { services[key] = value; }, get(key) { return services[key]; },
+			effect(fn) { cleanups.push(fn()); }, on(event, fn) { listeners[event] = fn; return () => {}; }, emit() {} };
+		apply(ctx);
+		await services.compactionControlPresets.reapply();
+		const entry = entries[0];
+		assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, !explicitHost);
+		entry.options.config.plugins = standardPreset();
+		compactionGroup(entry.options.config.plugins).config[0].config = { externalScheduler: true };
+		listeners['loader/patch-context'](entry, () => {});
+		assert.equal(compactionGroup(entry.options.config.plugins).config[0].config.externalScheduler, !explicitHost);
 		cleanups.forEach((cleanup) => cleanup());
 	}
 });

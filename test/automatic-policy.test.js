@@ -167,7 +167,7 @@ test('automatic switch rechecks ownership after asynchronous window lookup', asy
 	await Promise.resolve();
 	ctx.provide('biliBasicCompactionPolicy', { owner: 'billion-context' });
 	release(200000);
-	await pending;
+	await assert.rejects(pending, { code: 'MODEL_SWITCH_COMPACTION_FAILED' });
 	assert.equal(calls, 0);
 });
 
@@ -222,7 +222,7 @@ test('concurrent proposed headers keep policy, meter and pressure scoped to each
 	assert.deepEqual(seen.sort(), [['A', 0.6], ['B', 0.9]]);
 	assert.equal(measurements.find(([session]) => session === a.session)[1], headerA);
 	assert.equal(measurements.find(([session]) => session === b.session)[1], headerB);
-	assert.equal(measurements.filter(([, header]) => header === explicit).length, 2);
+	assert.equal(measurements.filter(([, header]) => header === explicit).length, 0);
 	assert.equal(measurements.filter(([, header]) => header === undefined).length, 2);
 	assert.equal(ctx.tokenMeter, meter, 'the shared meter is unchanged');
 });

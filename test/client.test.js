@@ -1153,6 +1153,36 @@ test('a per-provider layer can be added, filled in and saved', async () => {
 	]);
 });
 
+test('provider layers match casing independently and edits reuse the user key', async () => {
+	const policy = {
+		value: { default: { threshold: 0.8 }, providers: { Gateway: { threshold: 0.5 } } },
+		user: { providers: { gateway: { threshold: 0.5 } } },
+		base: { providers: { GATEWAY: { threshold: 0.6 } } },
+	};
+	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({ policy });
+	let tree = renderComponent(entry.component, props);
+	addControl(tree, 'input').props.onChange({ target: { value: 'gAtEwAy' } });
+	tree = renderAgain(entry.component, props);
+	addButton(tree).props.onClick();
+	tree = renderAgain(entry.component, props);
+	assert.equal(layerSelect(tree).props.value, 'Gateway');
+	assert.equal(nodesWhere(tree, (node) => node.type === 'option' && typeof node.props.value === 'string' && node.props.value.toLowerCase() === 'gateway').length, 1);
+	assert.equal(inputFor(tree, '0.6').props.value, '0.5');
+	assert.equal(nodesWhere(tree, (node) => node.type === 'option' && node.props.value === 'Gateway')[0].props.children, 'Gateway · pUser');
+	inputFor(tree, '0.6').props.onChange({ target: { value: '0.4' } });
+	tree = renderAgain(entry.component, props);
+	saveButton(tree).props.onClick();
+	await tick();
+	assert.deepEqual(mutations[0], [
+		{ op: 'set', path: ['providers', 'gateway', 'threshold'], value: 0.4 },
+		{ op: 'unset', path: ['providers', 'gateway', 'thresholdTokens'] },
+	]);
+	tree = renderAgain(entry.component, props);
+	removeButton(tree).props.onClick();
+	await tick();
+	assert.ok(mutations[1].every((op) => op.op === 'unset' && op.path[1] === 'gateway'));
+});
+
 test('switching layers discards the staged edit instead of carrying it over', async () => {
 	const { entry, props, mutations, renderComponent, renderAgain } = await bootCard({
 		policy: {
